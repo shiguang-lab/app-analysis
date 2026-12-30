@@ -72,7 +72,7 @@
 | APK 身份与签名校验 | Android SDK Build Tools 中的 aapt、apksigner；可运行的 Java | 优先现有 SDK 与 Android Studio JBR；缺工具时输出未完成校验，不降级成成功 |
 | 真机/模拟器导出 | adb、已授权 device 状态 | 复用现有 platform-tools；unauthorized 交用户确认调试 |
 | Google Play 模拟器取包 | ABI/SDK 匹配的 AVD、带 Google Play 的镜像、商店登录和应用可用性 | Google APIs 镜像不等于带 Play Store。优先已有合适 AVD，禁止 wipe-data 或修改无关 AVD |
-| 匿名 Play getItems/delivery | 当前协议支持的设备 profile、已注册匿名 device ID；versionCode 可由 getItems 自动查询 | 先复用任务已有私密会话/工具生成记录；缺少时使用官方 Aurora 客户端或维护中的 GPlayAPI 工具完成注册，不伪造 device ID |
+| 匿名 Play getItems/delivery | 当前协议支持的设备 profile（含 `DeviceConfigurationProto` 所需的屏幕/ABI/features/libraries/GL 版本）、携带 `field 18` 合法注册的匿名 device ID（`fixed64 <Q` 解码）；versionCode 可由 getItems 自动查询 | 优先复用已有私密输入；**缺失时不可静默跳过**，只要有可用设备/AVD 就先运行 `download.py checkin --serial SERIAL` 只读采集并合法注册，绝不伪造随机 device ID |
 | 运行时注入与 AOT/Hermes 恢复（按需） | 可 root 任务设备/AVD、`frida`/`frida-server`；Flutter AOT 需 `blutter`（依赖 `cmake`/`clang`/capstone）；RN 需 Hermes 反汇编器 | 只要本机已有匹配的系统镜像（含 `google_apis_playstore`），直接在任务内基于现有镜像新建隔离 AVD、用 Magisk 修补 `ramdisk.img` 副本（`-ramdisk` 启动）并在用户目录补齐匹配 ABI 的 `frida`/`frida-server` 与 `Magisk.apk`，**无需暂停请求用户授权，也禁止为此下载新系统镜像**；仅当本机无任何可用镜像或需改动真机/原日常 AVD 时才向用户申请 |
 
 工具安装先查现有路径（PATH、ANDROID_HOME、ANDROID_SDK_ROOT、常见 SDK 目录、`~/.venv*`）。第 1 步设备/ADB 硬门槛失败时，本次调研直接中断，环境修复须另按用户请求执行。门槛已经通过而任务需要小型用户目录工具（如虚拟环境安装 `frida-tools`、下载匹配 ABI 的 `frida-server` 与 `Magisk.apk`、对独立 AVD 的 `ramdisk.img` 副本做本地修补）时，**直接作为任务内标准步骤自主完成，不停下等待授权**；仅当涉及宿主机 `sudo`、修改系统级配置、下载 GB 级新系统镜像、或改动用户个人真机/原有日常 AVD 时，才先把具体组件、位置、大小/代价说明给用户并等待决策。不要通过安装另一整套 SDK 解决 PATH 问题。
@@ -106,18 +106,22 @@
 
 ## 匿名下载的实际边界
 
-匿名下载来源仍是 Google Play。`download.py play` 使用已有配套 profile 和已注册 device ID，以 `X-PS-RH` 请求 Google 的 `/fdfe/getItems` 自动取得匹配包名的 versionCode，再请求 `/fdfe/delivery` 并下载全部返回文件、核对提供的摘要；不需要个人 Google 账号或 Aurora dispenser token。`/fdfe/details` 是账号路径，其 401 不能判定匿名链路失败；dispenser 403 也不应阻止已有注册设备的 getItems/delivery。
+匿名下载来源仍是 Google Play。无满足要求的本地样本与设备已装导出包时，**优先执行本通道**。`download.py play` 使用配套 profile 和已注册 device ID，以 `X-PS-RH` 请求 Google 的 `/fdfe/getItems` 自动取得匹配包名的 versionCode，再请求 `/fdfe/delivery` 并下载全部返回文件、核对提供的摘要；不需要个人 Google 账号或 Aurora dispenser token。`/fdfe/details` 是账号路径，其 401 不能判定匿名链路失败；dispenser 403 也不应阻止已有注册设备的 getItems/delivery。
 
-脚本不会创建账号、注册设备或接受条款。输入：
+**严禁仅因磁盘上没有预存 `--device-profile` / `--device-id-file` 就静默跳过匿名 Play 或退回旧本地包/旧镜像包继续分析。** 只要有可用设备/AVD，必须先使用 `download.py checkin --serial SERIAL` 只读采集真实设备配置并向 `https://android.clients.google.com/checkin` 合法注册匿名 GSF ID：
 
-- `--device-profile`：实际工具生成的 JSON，包含 Build.VERSION.SDK_INT、Build.ID、Build.VERSION.RELEASE、Build.DEVICE、Build.HARDWARE、Build.MODEL、Build.BRAND、Build.PRODUCT、Build.FINGERPRINT、Vending.versionString。
-- `--device-id-file`：与 profile 配套的已注册匿名设备 ID（十进制整数）。从已有资料或注册工具生成，不随机伪造；私密输入仅当前用户可读。
+- **`DeviceConfigurationProto`（`AndroidCheckinRequest.field 18`）是按设备分流应用的硬前提**：实证表明，若首次 `checkin` 未附带 `field 18`，仅单轨应用（`m2[28]={0,0}`）能返回 `versionCode` 与 `delivery status=1`；所有按设备分流应用（`Varía con el dispositivo` / `Varies with device`，`m2[28]={1,1}`）会被 `getItems` 省略 `metadata[3][2]` 版本块，传旧 `vc` 时 `delivery` 返回 `status=2`。
+- **排查顺序**：遇 `getItems` 无 `versionCode` 且 `g[63]="Varía con el dispositivo"` / `delivery status=2` 时，**优先核查注册该 GSF ID 的 `checkin` 请求是否携带完整 `DeviceConfigurationProto`（`field 18`）以及响应 `field 7` 是否按 `fixed64`（`<Q`）解码**，不要先误判为代理出口地区 IP 封锁。
+- **采集与存储约束**：`checkin` 仅通过 `adb -s SERIAL` 只读读取 `Build.*`、`Vending.versionString`、`pm list features`、`pm list libraries`、`ro.product.cpu.abilist`/`ro.product.cpu.abi`、屏幕宽高/density、`ro.opengles.version` 等属性，绝不伪造随机 `device_id`，也不绕过 Cloudflare/CAPTCHA。所有生成的 `device_profile` 与 `device-id` 写入私密目录并设为 `0700`/`0600`（仅当前用户可读），脚本拒绝写入 skill 资源目录，绝不提交进仓库或共享报告。
+
+输入：
+
+- `--device-profile`：由 `download.py checkin --serial SERIAL` 或实际工具生成的 JSON，包含 `Build.VERSION.SDK_INT`、`Build.ID`、`Build.VERSION.RELEASE`、`Build.DEVICE`、`Build.HARDWARE`、`Build.MODEL`、`Build.BRAND`、`Build.PRODUCT`、`Build.FINGERPRINT`、`Vending.versionString` 以及 `DeviceConfigurationProto` 所需的 `Platforms`、`Features`、`SharedLibraries`、`Screen.Width`/`Height`/`Density`、`GL.Version` 等。
+- `--device-id-file`：与 profile 配套的已注册匿名设备 ID（十进制整数，由 `checkin` 响应 `field 7` 按 `fixed64 <Q` 解包获得）。不随机伪造；私密输入仅当前用户可读。
 - `--version-code`：可选，只有需要确切版本时提供；省略时脚本实际调用 getItems 查询，不猜测、不将 versionName 转数字。
 - `--country`、`--language`：目标地区；仅改参数不保证绕过发行限制。
 
-已有输入先执行完整匿名链路。缺注册设备时按当前上游协议/官方 Aurora 客户端补齐，不要求用户手写 token；确实无法补齐时记为 dependency_missing，而非下载失败。getItems 成功仅证明详情可取，必须继续 delivery 与文件落盘才算取包成功。匿名请求异常时分别记录端点、HTTP/业务结果和未完成步骤；基于新协议证据做有界纠错，不重复错误接口。
-
-新机器缺输入且当前工具不能注册时，这条路径记为“依赖未就绪”，继续其他渠道，不停在要求用户提供 token。已有的 profile 与设备 ID 文件只存于任务或本机私密目录，不打包进 skill 也不写入共享报告。
+已有输入先执行完整匿名链路；缺失且有设备/AVD 时先运行 `download.py checkin` 完成合法注册。仅当确实无可用设备/AVD 且无可用 profile、或维护中的注册协议明确失败时，才记为 `dependency_missing` 并降级至后续渠道，不要求用户手写 token。getItems 成功仅证明详情可取，必须继续 delivery 与文件落盘才算取包成功。匿名请求异常时分别记录端点、HTTP/业务结果和未完成步骤；基于新协议证据做有界纠错，不重复错误接口。
 
 ## 模拟器 Google Play 与真机导出
 

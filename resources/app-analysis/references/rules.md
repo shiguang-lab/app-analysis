@@ -6,6 +6,7 @@
 |---|---|---|---|
 | 资源快照 | 开始分析前 | 按[CLI 执行](cli.md)读完全部 `mustRead` | 停止依赖工作，报告错误；不静默使用旧资源 |
 | 环境门槛 | 第 1 步，任何商店/搜索前 | 运行 `preflight`，按[环境硬门槛](guide.md#环境硬门槛)核对，含 AVD 目录可写 | 中断调研，不转纯下载；报告最小修复动作 |
+| 匿名 Play 优先 | 第 3 步，取包时 | 无满足要求的本地/设备已装包时，优先走匿名 Play（缺预存 profile/id 时先用 `download.py checkin` 合法注册，含 `field 18`） | 仅依赖确实无法补齐或明确不支持时再降级，禁止静默跳过退回旧包 |
 | 样本验收 | 第 4 步，进入分析前 | 运行 `verify`，按[校验与交付](verification.md)核对 | 退出码 1 按[取包流程](download-workflow.md#4-校验归档)修正重验；退出码 2 缺工具则定位 SDK/Java 或记 `incomplete_verification`，不重下 |
 | 第 5 步入口 | 第 5 步前 | 读[完成条件](completion.md)；按[共用页面提取](ui-extraction.md)确定范围 | 补齐再进入；不以“看起来没页面”缩小范围 |
 | 壳内隔离走查 | 第 6–8 步遇 PairIP/防重签或登录/证书阻塞时 | 只要本机已有系统镜像，按[设备与运行时工具缺口](network-and-devices.md#设备与运行时工具缺口)启动 `-ramdisk` root 隔离 AVD + `frida-server` 完成原包壳内走查 | 禁止跳过壳内注入只跑浏览器 H5 Mock 就停下交付或索要授权 |

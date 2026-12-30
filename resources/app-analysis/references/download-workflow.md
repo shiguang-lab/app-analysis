@@ -84,9 +84,9 @@
 | 前置 | 主流程环境与目标确认 | 必须已经通过第 1 步设备硬门槛和第 2 步身份确认；再查指定工作区/已知归档，不扫描无关个人文件 |
 | 1 | 已有本地样本 | 检查版本、来源、哈希、分包；满足要求则复用，不重新下载；不够新则继续 |
 | 2 | 已连接设备已安装 | 按 [设备选择顺序](network-and-devices.md#设备选择顺序) 选择取包设备，只读检查 `pm path` 并导出所有 APK。设备没有安装则不要求用户先去安装 |
-| 3 | 开发者官方直接分发 | 官网真实 APK 链接可以直接取；仅跳 Google Play 则转下一步，不把官网宣传页当下载源 |
-| 4 | 已就绪模拟器 Google Play | 免费目标 App 可直接安装并导出；要登录/切网络/新建模拟器时转入用户介入分支，先继续低交互路径 |
-| 5 | 匿名 Google Play | 先复用有效 profile 和已注册 device ID；未指定版本时执行 getItems 自动查询 versionCode，再执行 delivery 和全部文件下载。缺输入先检查已有工具并按需注册；不得因为不知道版本号或账号接口失败就跳过匿名渠道 |
+| 3 | 匿名 Google Play（优先） | 当无满足要求的本地样本与设备已装导出包时，**优先走匿名 Google Play**（`getItems` + `delivery`）。先复用有效的 `--device-profile` / `--device-id-file`；若磁盘上无预存输入，**禁止静默跳过或退回旧本地包/旧镜像包继续分析**，只要有可用设备/AVD 就先运行 `download.py checkin --serial SERIAL` 只读采集真实设备配置并合法注册携带 `DeviceConfigurationProto`（`field 18`）的匿名 GSF ID（私密写入 `0700`/`0600` 目录，绝不写入 skill/仓库），再执行 `getItems` 自动查询 `versionCode` 与 `delivery` 下载全部文件。仅在其依赖确实无法补齐（如无可用设备/AVD 且无可用 profile）或返回明确不支持时，再降级至后续渠道 |
+| 4 | 开发者官方直接分发 | 官网真实 APK 链接可以直接取；仅跳 Google Play 则转下一步，不把官网宣传页当下载源 |
+| 5 | 已就绪模拟器 Google Play | 免费目标 App 可直接安装并导出；要登录/切网络/新建模拟器时转入用户介入分支，先继续低交互路径 |
 | 6 | Aptoide API | 下载主包与完整分包；普通网页失败不代表设备 profile 的 AAB API 也失败 |
 | 7 | APKPure API | 查询客户端 API 的 APK/XAPK 地址；保留原始归档并核对实际版本 |
 | 8 | APKCube 浏览器下载 | 选择正确包名与版本，等待生成；验证码由用户处理。人工阻塞期间继续独立渠道 |
@@ -141,7 +141,7 @@ python3 scripts/attempts.py begin --ledger /absolute/target/attempts.json --chan
 
 搜索只发现结果而没有实际取包，不算某来源下载成功。正文每轮至少报告轮次、发现候选数、排除数、新增尝试结果；例如 `【3/4 获取安装包 · 搜索兜底 2/3｜进行中】发现 5 个候选，排除 3 个已试来源，尝试剩余 2 个。`
 
-若子流程中的“已就绪模拟器 Google Play / 匿名 Google Play”依赖未就绪，在 Aptoide/APKPure 查询完成后给用户一个具体选择：例如“镜像只有旧版；已有完整 AVD，但需要你登录目标地区 Play。是否打开该模拟器继续？”用户不愿登录则继续浏览器镜像与已有设备路径；这只适用于主流程第 1 步已经通过的环境。
+若子流程中的“匿名 Google Play”因无可用设备/AVD 或注册协议受阻而确实无法补齐，且后续“已就绪模拟器 Google Play”也未就绪，在 Aptoide/APKPure 查询完成后给用户一个具体选择：例如“镜像只有旧版；已有完整 AVD，但需要你登录目标地区 Play。是否打开该模拟器继续？”用户不愿登录则继续浏览器镜像与已有设备路径；这只适用于主流程第 1 步已经通过的环境。**注意**：不得仅因磁盘上没有预存 `--device-profile` / `--device-id-file` 就跳过匿名 Play，有可用设备/AVD 时应优先用 `download.py checkin` 补齐注册。
 
 ## 4. 校验归档
 
@@ -175,7 +175,7 @@ python3 scripts/attempts.py begin --ledger /absolute/target/attempts.json --chan
 
 - 传输层对超时、429、5xx 最多 3 次有界重试。403/404/410/地区受限不原样重复请求。
 - APKPure 签名直链失效时重新查询一次元数据，按新文件身份重新下载；禁止把不同版本的 `.part` 拼接起来。
-- 匿名 Play 遇到 `DF-DFERH-01`、`AppNotPurchasedError` 或 delivery denied，区分条款、账号/地区、设备注册和协议问题；只在有新证据时调整一次。现有 apkeep 失败不代表 Aurora 当前匿名协议也失败；不要把“有应用详情”当作“能取包”。
+- 匿名 Play 遇到 `getItems` 省略 `versionCode`（常见 `g[63]="Varía con el dispositivo"` / `"Varies with device"`，`m2[28]={1,1}`）或 `delivery` 返回 `status=2` 时，**优先核查首次 `checkin` 注册的 GSF ID 是否缺失 `DeviceConfigurationProto`（`field 18`）**（以及响应 `field 7` 是否按 `fixed64` / `<Q` 解码），**不要误判为代理出口地区 IP 封锁**；仅在补齐完整 `DeviceConfigurationProto` 后仍失败时，再区分条款、账号/地区和协议问题，且只在有新证据时调整一次。现有 apkeep 失败不代表 Aurora 当前匿名协议也失败；不要把“有应用详情”当作“能取包”。
 - APKCube `FETCHING` 可短时轮询，单次等待不超过 30 秒、总计约 2 分钟；仍未就绪则记录状态并换源，不无限等待。用户要继续等时按其要求执行。
 - 下载成功后立刻校验。如果只是“下载”任务，校验后可结束；若用户还要求可运行，继续选设备并执行安装/启动验证。
 - 搜索兜底每批最多 3 轮。批次用尽后等待用户决策。已知路径的有据纠错或依赖补齐仍可按对应额度推进；重新校验、继续会话或切换镜像目录沿用原计数。

@@ -10,7 +10,7 @@
 
 | 来源 | 历史实证 | 本模块入口与限制 |
 |---|---|---|
-| Google Play / Aurora | FT Lending 1.2.8（4 APK）、MocaMoca 2.1.8（1 APK）；Google delivery 哈希和签名校验通过，并安装启动 | `download.py play`；先读 network-and-devices 中的匿名注册要求；常规模拟器商店安装后也能导出 |
+| Google Play / Aurora | FT Lending 1.2.8（4 APK）、MocaMoca 2.1.8（1 APK）、按设备分流包需完整 `DeviceConfigurationProto` `checkin` 注册；Google delivery 哈希和签名校验通过，并安装启动 | **无本地/设备已装包时优先**；`download.py checkin` 采集真实设备配置并合法注册 GSF ID（含 `field 18`），再跑 `download.py play`；先读 network-and-devices 中的匿名注册要求；常规模拟器商店安装后也能导出 |
 | 开发者官网 | FT Lending、MocaMoca、Cresia 官网当时主要跳 Play；29 个越南站点探测记录没有找到直接 APK | 找到真实官方 APK 则 `download.py url`；不把官网按钮当文件 |
 | Aptoide | Cash Max 1.5.4、OKDinero 2.0.0、Rápikrédito 2.5.4 历史版；HolaFina 1.5.1 完整分包 | `download.py aptoide`；使用 app/get + aab=1 + 设备 profile，取 file.path 与 aab.splits；校验来源 MD5 |
 | APKPure | docs 批量取包，最终一轮日志 22 次成功；其他包也曾 403/404/无候选 | `download.py apkpure`；客户端 `api.pureapk.com/m/v3/cms/app_version` 返回 protobuf 中提取 `download.pureapk.com/b/APK` 或 `XAPK`，不完整解析整个协议 |
@@ -37,11 +37,20 @@ python3 scripts/download.py apkpure --package com.bplus.vtpay --out /absolute/ap
 
 ### Google Play anonymous delivery
 
+无满足要求的本地样本与设备已装导出包时，**优先走本渠道**。若本机没有预存 `--device-profile` / `--device-id-file`，只要存在可用设备/AVD，必须先执行 `checkin` 子命令只读采集真实配置并合法注册匿名 GSF ID（禁止因此静默跳过本渠道）：
+
 ```sh
-python3 scripts/download.py play --package com.ftlending.fast.cash.loan --country PH --language en-PH --device-profile /private/profile.json --device-id-file /private/device-id.txt --out /absolute/app-research/ft-play
+# 1) 从真实设备/AVD 只读采集配置并携带 DeviceConfigurationProto (field 18) 合法注册 GSF ID
+python3 scripts/download.py checkin --serial SERIAL --country MX --language es-MX --device-profile /private/profile.json --device-id-file /private/device-id.txt
+
+# 2) 使用同一套 profile 与 GSF ID 查询 getItems 并下载全部返回分包
+python3 scripts/download.py play --package com.example.app --country MX --language es-MX --device-profile /private/profile.json --device-id-file /private/device-id.txt --out /absolute/app-research/example-play
 ```
 
-省略 `--version-code` 时先请求匿名 getItems 获取该 profile/地区当前返回的版本；需指定版本时显式传入真实 versionCode。需要代理时追加 `--proxy http://127.0.0.1:<实际端口>`；所有参数和私密输入必须来自实际环境。下载器不会选择或切换 VPN。
+- `checkin` 通过 `adb -s SERIAL` 只读采集 `Build.*`、`Vending.versionString`、`pm list features`、`pm list libraries`、`ro.product.cpu.abilist`/`abi`、屏幕宽高/density 与 `ro.opengles.version` 等，构造 `AndroidCheckinRequest.field 18`（`DeviceConfigurationProto`），向 `https://android.clients.google.com/checkin` 发起注册，并按 **`fixed64`（`<Q`）** 解析响应 `field 7`（`android_id`）。
+- 仅需刷新/采集配置而不联网注册时可加 `--collect-only`；已有完整 `profile.json` 需重新注册时可省略 `--serial`。生成的私密文件自动写入 `0700`/`0600` 权限，且禁止写入 skill 或仓库目录。
+- 省略 `--version-code` 时先请求匿名 `getItems` 获取该 profile/地区当前返回的版本；需指定版本时显式传入真实 `versionCode`。需要代理时追加 `--proxy http://127.0.0.1:<实际端口>`；所有参数和私密输入必须来自实际环境。下载器不会选择或切换 VPN，也不伪造随机 `device_id`。
+- **排查提示**：若 `getItems` 对按设备分流应用（`Varía con el dispositivo` / `Varies with device`）省略 `metadata[3][2]` 版本块或 `delivery` 返回 `status=2`，优先核查所用 GSF ID 是否在 `checkin` 时缺失 `DeviceConfigurationProto`（`field 18`），不要误判为代理出口地区封锁。
 
 ### 浏览器与已知直链
 

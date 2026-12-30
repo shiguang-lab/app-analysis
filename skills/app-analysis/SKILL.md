@@ -29,6 +29,7 @@ description: 调研海外 Android App 的业务流程、功能入口、字段权
 |---|---|---|---|
 | 开始分析前 | 快照校验通过；`mustRead` 全部读完 | 停止依赖工作，报告错误 | `cli.md` |
 | 第 1 步，任何商店/搜索前 | `preflight` 返回 0、`status=passed`、`downstream_allowed=true` | 中断调研，不转纯下载 | `guide.md#环境硬门槛` |
+| 第 3 步，取包时 | 无满足要求的本地/设备已装包时，优先走匿名 Play（缺失预存 profile/id 时先用 `download.py checkin` 合法注册，含 `field 18`） | 仅依赖确实无法补齐或明确不支持时再降级，禁止静默跳过退回旧包 | `download-workflow.md` |
 | 第 4 步，进入分析前 | `verify` 通过 | 样本失败（退出码 1）回第 3 步；缺工具（退出码 2）按 `network-and-devices.md` 定位 SDK/Java 或记未完成校验，不重下 | `verification.md` |
 | 第 5 步前 | 已读 `completion.md`；页面范围按 `ui-extraction.md` 开始 | 补齐再进入 | `completion.md` |
 | 第 6–8 步遇防重签/登录/证书阻塞时 | 本机已有系统镜像时，按 `network-and-devices.md#设备与运行时工具缺口` 启动 `-ramdisk` root 隔离 AVD + `frida-server` 完成原包壳内走查 | 禁止跳过壳内注入只交浏览器 H5 Mock 或停下索要授权 | `runtime-and-mock.md` |

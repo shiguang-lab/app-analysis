@@ -11,6 +11,7 @@
 ```sh
 CLI run preflight --mode research --resource-root RESOURCE_ROOT -- --report /absolute/task/environment.json
 CLI run download --mode download --resource-root RESOURCE_ROOT -- --help
+CLI run download --mode download --resource-root RESOURCE_ROOT -- checkin --serial SERIAL --device-profile /private/profile.json --device-id-file /private/device-id.txt
 CLI run verify --mode download --resource-root RESOURCE_ROOT -- --input /absolute/task/sample --package com.example.app
 CLI run attempts --resource-root RESOURCE_ROOT -- --help
 CLI run inspect_package --resource-root RESOURCE_ROOT -- --help

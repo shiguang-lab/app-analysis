@@ -5,7 +5,10 @@ import hashlib
 import http.server
 import io
 import json
+import os
 from pathlib import Path
+import stat
+import struct
 import tempfile
 import threading
 import unittest
@@ -282,8 +285,16 @@ class AnonymousPlayTests(unittest.TestCase):
     def test_missing_version_is_not_guessed(self):
         op = mock.Mock()
         op.open.return_value = io.BytesIO(self.response(code=0))
-        with self.assertRaisesRegex(ValueError, "no positive versionCode"):
+        with self.assertRaisesRegex(ValueError, "DeviceConfigurationProto"):
             download.play_details(op, self.args)
+
+    def test_delivery_denied_reports_status_and_device_config_hint(self):
+        response = download.field(1, download.field(21, download.field(1, 2)))
+        op = mock.Mock()
+        op.open.return_value = io.BytesIO(response)
+        self.args.version_code = 207
+        with self.assertRaisesRegex(ValueError, r"status=2.*DeviceConfigurationProto \(field 18\)"):
+            download.play_files(op, self.args)
 
     def test_cli_without_version_resolves_before_delivery(self):
         seen = []
@@ -328,6 +339,215 @@ class AnonymousPlayTests(unittest.TestCase):
              contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(download.main(), 0)
         self.assertEqual(json.loads((out / "download.json").read_text())["requested_version_code"], 123)
+
+
+class CheckinAndDeviceConfigTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.profile = {
+            "Build.VERSION.SDK_INT": "34",
+            "Build.VERSION.RELEASE": "14",
+            "Build.ID": "UE1A.230829.050",
+            "Build.DEVICE": "emu64a",
+            "Build.HARDWARE": "ranchu",
+            "Build.MODEL": "sdk_gphone64_arm64",
+            "Build.BRAND": "google",
+            "Build.MANUFACTURER": "Google",
+            "Build.PRODUCT": "sdk_gphone64_arm64",
+            "Build.BOOTLOADER": "unknown",
+            "Build.RADIO": "1.0.0",
+            "Build.FINGERPRINT": "google/sdk_gphone64_arm64/emu64a:14/UE1A.230829.050/123456:user/release-keys",
+            "Build.TIME": 1700000000,
+            "Vending.versionString": "42.1.21-31",
+            "Vending.version": 84212130,
+            "GSF.version": 243615037,
+            "Platforms": ["arm64-v8a"],
+            "Features": ["android.hardware.wifi", "android.hardware.camera"],
+            "SharedLibraries": ["android.ext.shared", "org.apache.http.legacy"],
+            "Locales": ["es_MX"],
+            "Screen.Width": 1280,
+            "Screen.Height": 2856,
+            "Screen.Density": 480,
+            "Screen.Layout": 2,
+            "TouchScreen": 3,
+            "Keyboard": 1,
+            "Navigation": 1,
+            "HasHardKeyboard": False,
+            "HasFiveWayNavigation": False,
+            "GL.Version": 196609,
+            "GL.Extensions": ["GL_OES_EGL_image", "GL_EXT_debug_marker"],
+            "TimeZone": "America/Mexico_City",
+        }
+
+    def test_checkin_request_carries_device_configuration_proto_field_18(self):
+        payload = download.build_checkin_request(self.profile, locale="es-MX", timezone="America/Mexico_City")
+        req = download.parse_proto(payload)
+        self.assertEqual(req[2], [0])
+        self.assertEqual(req[6], [b"es_MX"])
+        self.assertEqual(req[12], [b"America/Mexico_City"])
+        self.assertEqual(req[14], [3])
+        self.assertIn(18, req)
+
+        checkin = download.parse_proto(req[4][0])
+        build = download.parse_proto(checkin[1][0])
+        self.assertEqual(build[1], [self.profile["Build.FINGERPRINT"].encode()])
+        self.assertEqual(build[2], [b"ranchu"])
+        self.assertEqual(build[9], [b"emu64a"])
+        self.assertEqual(build[10], [34])
+        self.assertEqual(build[11], [b"sdk_gphone64_arm64"])
+        self.assertEqual(build[12], [b"Google"])
+        self.assertEqual(build[13], [b"sdk_gphone64_arm64"])
+        self.assertEqual(checkin[12], [1])
+
+        cfg = download.parse_proto(req[18][0])
+        self.assertEqual(cfg[1], [3])
+        self.assertEqual(cfg[2], [1])
+        self.assertEqual(cfg[3], [1])
+        self.assertEqual(cfg[4], [2])
+        self.assertEqual(cfg[5], [0])
+        self.assertEqual(cfg[6], [0])
+        self.assertEqual(cfg[7], [480])
+        self.assertEqual(cfg[8], [196609])
+        self.assertEqual(cfg[9], [b"android.ext.shared", b"org.apache.http.legacy"])
+        self.assertEqual(cfg[10], [b"android.hardware.wifi", b"android.hardware.camera"])
+        self.assertEqual(cfg[11], [b"arm64-v8a"])
+        self.assertEqual(cfg[12], [1280])
+        self.assertEqual(cfg[13], [2856])
+        self.assertEqual(cfg[14], [b"es_MX"])
+        self.assertEqual(cfg[15], [b"GL_OES_EGL_image", b"GL_EXT_debug_marker"])
+
+    def test_device_configuration_proto_rejects_incomplete_profile(self):
+        for key, bad_val in [("Screen.Width", 0), ("Platforms", []), ("Features", [])]:
+            broken = dict(self.profile)
+            broken[key] = bad_val
+            with self.assertRaises(ValueError):
+                download.build_device_config_proto(broken)
+
+    def test_checkin_response_decodes_field_7_as_fixed64_little_endian(self):
+        expected_id = 0x8F123456789ABCDE  # High bit set (> 2**63)
+        expected_token = 0x1122334455667788
+        raw = (
+            download.field(1, 1)
+            + download.field(6, 1)
+            + download.fixed64(7, expected_id)
+            + download.fixed64(8, expected_token)
+        )
+        parsed = download.parse_checkin_response(raw)
+        self.assertEqual(parsed["android_id"], expected_id)
+        self.assertEqual(parsed["security_token"], expected_token)
+        self.assertTrue(parsed["market_ok"])
+        self.assertTrue(parsed["stats_ok"])
+        self.assertNotEqual(parsed["android_id"], struct.unpack(">Q", struct.pack("<Q", expected_id))[0])
+
+    def test_checkin_response_rejects_missing_or_invalid_field_7(self):
+        with self.assertRaisesRegex(ValueError, "fixed64 android_id"):
+            download.parse_checkin_response(download.field(1, 1))
+        with self.assertRaisesRegex(ValueError, "fixed64 android_id"):
+            download.parse_checkin_response(download.field(7, 12345))  # varint instead of fixed64
+        with self.assertRaisesRegex(ValueError, "invalid android_id"):
+            download.parse_checkin_response(download.fixed64(7, 0))
+
+    def test_collect_device_profile_reads_adb_properties(self):
+        getprop_out = "\n".join([
+            "[ro.build.version.sdk]: [34]",
+            "[ro.build.version.release]: [14]",
+            "[ro.build.id]: [UE1A.230829.050]",
+            "[ro.product.device]: [emu64a]",
+            "[ro.hardware]: [ranchu]",
+            "[ro.product.model]: [sdk_gphone64_arm64]",
+            "[ro.product.brand]: [google]",
+            "[ro.product.manufacturer]: [Google]",
+            "[ro.product.name]: [sdk_gphone64_arm64]",
+            "[ro.build.fingerprint]: [google/sdk_gphone64_arm64/emu64a:14/UE1A.230829.050/1:user/release-keys]",
+            "[ro.product.cpu.abilist]: [arm64-v8a,armeabi-v7a]",
+            "[ro.opengles.version]: [196609]",
+            "[persist.sys.timezone]: [America/Mexico_City]",
+            "[ro.product.locale]: [es-MX]",
+        ])
+        def fake_adb(adb, serial, *args):
+            self.assertEqual(serial, "emulator-5554")
+            cmd = " ".join(args)
+            if cmd == "shell getprop":
+                return getprop_out
+            if cmd == "shell dumpsys package com.android.vending":
+                return "    versionCode=84212130 minSdk=23\n    versionName=42.1.21-31\n"
+            if cmd == "shell dumpsys package com.google.android.gms":
+                return "    versionCode=243615037 minSdk=23\n"
+            if cmd == "shell wm size":
+                return "Physical size: 1080x2400\nOverride size: 1280x2856\n"
+            if cmd == "shell wm density":
+                return "Physical density: 420\nOverride density: 480\n"
+            if cmd == "shell pm list features":
+                return "feature:reqGlEsVersion=0x30001\nfeature:android.hardware.wifi\nfeature:android.hardware.wifi\nfeature:android.hardware.camera=1\n"
+            if cmd == "shell pm list libraries":
+                return "library:android.ext.shared\nlibrary:org.apache.http.legacy\n"
+            if cmd == "shell dumpsys SurfaceFlinger":
+                return "GLES: Google, Android Emulator, OpenGL ES 3.1\nGL_OES_EGL_image GL_EXT_debug_marker\n"
+            raise AssertionError(f"Unexpected adb command: {args}")
+
+        with mock.patch.object(download, "adb_run", side_effect=fake_adb):
+            prof = download.collect_device_profile("adb", "emulator-5554")
+        self.assertEqual(prof["Screen.Width"], 1280)
+        self.assertEqual(prof["Screen.Height"], 2856)
+        self.assertEqual(prof["Screen.Density"], 480)
+        self.assertEqual(prof["Platforms"], ["arm64-v8a", "armeabi-v7a"])
+        self.assertEqual(prof["Features"], ["android.hardware.wifi", "android.hardware.camera"])
+        self.assertEqual(prof["SharedLibraries"], ["android.ext.shared", "org.apache.http.legacy"])
+        self.assertEqual(prof["GL.Version"], 196609)
+        self.assertEqual(prof["GL.Extensions"], ["GL_OES_EGL_image", "GL_EXT_debug_marker"])
+        self.assertEqual(prof["Vending.versionString"], "42.1.21-31")
+        self.assertEqual(prof["GSF.version"], 243615037)
+
+    def test_cli_checkin_writes_private_files_and_does_not_leak_id(self):
+        private_dir = self.root / "private-new"
+        profile_path = private_dir / "profile.json"
+        id_path = private_dir / "device-id.txt"
+        assigned_id = 0x3A2B1C0D9E8F7766
+        secret_token = 0x9988776655443322
+        raw_resp = download.field(1, 1) + download.field(6, 1) + download.fixed64(7, assigned_id) + download.fixed64(8, secret_token)
+        seen_requests = []
+        class FakeOp:
+            def open(self, req, timeout=35):
+                seen_requests.append(req)
+                return io.BytesIO(raw_resp)
+
+        stdout = io.StringIO()
+        argv = [
+            "download.py", "checkin", "--serial", "emulator-5554",
+            "--country", "MX", "--language", "es-MX",
+            "--device-profile", str(profile_path), "--device-id-file", str(id_path),
+        ]
+        with mock.patch("sys.argv", argv), \
+             mock.patch.object(download, "require_device_environment", return_value={"status": "passed"}), \
+             mock.patch.object(download, "find_tool", return_value="fixture-adb"), \
+             mock.patch.object(download, "collect_device_profile", return_value=self.profile), \
+             mock.patch.object(download, "opener", return_value=FakeOp()), \
+             contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(download.main(), 0)
+
+        self.assertEqual(len(seen_requests), 1)
+        self.assertEqual(seen_requests[0].full_url, download.CHECKIN_URL)
+        self.assertIn(18, download.parse_proto(seen_requests[0].data))
+        self.assertEqual(id_path.read_text().strip(), str(assigned_id))
+        self.assertEqual(json.loads(profile_path.read_text())["GL.Version"], 196609)
+        self.assertEqual(stat.S_IMODE(private_dir.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(profile_path.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(id_path.stat().st_mode), 0o600)
+        out_text = stdout.getvalue()
+        self.assertNotIn(str(assigned_id), out_text)
+        self.assertNotIn(str(secret_token), out_text)
+        summary = json.loads(out_text)
+        self.assertEqual(summary["status"], "registered")
+        self.assertTrue(summary["device_config_included"])
+        self.assertEqual(summary["android_id_field_encoding"], "fixed64_<Q")
+
+    def test_checkin_refuses_writing_inside_resource_root(self):
+        inside = Path(download.__file__).resolve().parents[1] / "should-not-exist.txt"
+        with self.assertRaisesRegex(ValueError, "skill resource directory"):
+            download.ensure_outside_resource_root(inside)
+        self.assertFalse(inside.exists())
 
 
 if __name__ == "__main__":

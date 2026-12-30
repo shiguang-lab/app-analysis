@@ -70,10 +70,10 @@ VPN 在第 1 步盘点：客户端、代理、已知 controller、节点与出�
 
 - 设备选择先遵从用户指定；未指定时，只读导出优先复用已安装目标 App 且满足版本要求的设备，运行调研默认任务专用模拟器，兼容性或真实硬件能力受限时再用真机。取包设备不自动成为运行设备；具体选择、可用性兜底与切换按 [设备选择顺序](network-and-devices.md#设备选择顺序) 执行。
 - 页面图片提取共用 [页面发现与图片提取](ui-extraction.md)：先按本次任务确定项目/入口种子，检查动态来源，再定路由范围、准备状态、采集和核对覆盖。纳入的项目有后端/配置页面选择能力时提取当前快照全部路由；确认固定入口时从本次范围实际引用入口求导航闭包；未知时不能退化为“只截当前能点到的页面”。此规则同样用于业务分支，扩展图册不自动扩展业务结论。
-- 已知取包子流程按顺序推进：本地归档 → 已连接设备导出 → 官方直接 APK → 模拟器 Play 安装后导出 → 匿名 Play → Aptoide API → APKPure API → APKCube → 其他相关已知镜像。成功则提前进入校验；未就绪路径记录原因后继续，用户指定的渠道优先。
+- 已知取包子流程按顺序推进：本地归档 → 已连接设备导出 → **匿名 Play（优先，`checkin` + `getItems` + `delivery`）** → 官方直接 APK → 模拟器 Play 安装后导出 → Aptoide API → APKPure API → APKCube → 其他相关已知镜像。成功则提前进入校验；未就绪路径记录原因后继续，用户指定的渠道优先。
 - 已知渠道用尽后执行 Web Search。每轮执行“搜索 → 排除已尝试来源 → 尝试相关新增候选”。每批最多 3 轮，成功提前结束，无新增候选也算一轮。
 - 从首次取包尝试开始维护任务级 `attempts.json`。已知路径按来源/方法去重，搜索兜底按整个来源去重。已记录设备 profile 确有变化时，使用 `--parent-id`、新 `--profile` 及证据理由建立关联尝试；同 profile 不重复，历史和已用搜索轮数保留，不通过改方法名绕过去重。
-- 匿名 Play 使用 Google 的 `getItems → delivery → 安装文件`，优先复用已注册 profile/device ID；未指定版本时由脚本查询 versionCode。账号接口 `/details` 的 401、Aurora dispenser 的错误以及个人 Play 的地区限制，均不能代替匿名链路的实际结果。
+- 匿名 Play 使用 Google 的 `checkin（携带 DeviceConfigurationProto field 18，响应 field 7 按 fixed64 <Q 解析） → getItems → delivery → 安装文件`；**禁止**仅因磁盘没有预存 profile/device-id 就静默跳过或退回旧本地包/旧镜像包。未指定版本时由脚本查询 versionCode。遇 `getItems` 无版本块（`Varía con el dispositivo`）或 `delivery status=2` 时优先核查 `checkin` 是否缺失 `field 18`，不要先误判为代理地区封锁。账号接口 `/details` 的 401、Aurora dispenser 的错误以及个人 Play 的地区限制，均不能代替匿名链路的实际结果。
 - 审计全部已知路径，区分实际失败、等待输入和依赖缺失。搜索额度仅限制新来源发现，已知路径按技术卡点预算继续有据纠错。续开搜索时保留原尝试记录。
 - 匿名 Google Play **不必然需要 VPN**。先查连接错误与应用地区限制；只有当前网络无法满足条件时才提出切换。IP、Play 账号地区、设备属性和应用发行范围分别判断。
 - 业务调研/UED 提取默认连续执行任务专用环境内的必要操作：安装/启动、首次隐私同意与一般服务说明、用途告知、测试权限正反分支、调试副本、隔离 Mock、截图和复核，不逐按钮请求确认。已有明确授权持续有效；仅下载请求不包含运行分析。真实账号凭据、短信验证码、人机验证等无法自主取得的输入集中在实际阻塞时提出，等待期间继续独立工作。真实生产借款、还款、个人身份/生物资料提交和金融签约不因“分析/截图”而执行，改用隔离场景；若更高优先级规则明确要求交互，说明确切动作和依据。
@@ -89,7 +89,7 @@ VPN 在第 1 步盘点：客户端、代理、已知 controller、节点与出�
 ## 模块资源
 
 - `scripts/preflight.py`：带设备硬门槛的只读环境检查；可写 environment.json 并读取已知本地 Clash/Mihomo 节点，不切换节点。
-- `scripts/download.py`：APKPure、Aptoide、匿名 Play getItems/delivery、已取得直链的下载；流式写入、来源校验、分包保存。
+- `scripts/download.py`：`checkin`（只读采集设备配置并携带 `DeviceConfigurationProto` `field 18` 合法注册 GSF ID）、匿名 Play `getItems`/`delivery`、APKPure、Aptoide 及已取得直链的下载；流式写入、来源校验、分包保存。
 - `scripts/export_device.py`：指定设备与包名，执行 `pm path` 和 `adb pull`，导出全部已安装 APK。
 - `scripts/verify.py`：承接取包记录的目标版本，检查 CRC、身份/分包和签名；显式目标冲突即失败，详见 [校验规则](verification.md)。
 - `scripts/apk_utils.py`：上述脚本共用的传输、归档和工具定位实现。
